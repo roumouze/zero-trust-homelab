@@ -1,0 +1,11 @@
+---
+zerolab_stack_dir: "/opt/zerolab"
+backup_enabled: false
+backup_target: "/var/backups/zerolab-restic"
+backup_schedule: "03:15:00"
+backup_retention_daily: 7
+backup_retention_weekly: 4
+alert_provider: "none"
+alert_telegram_chat_id: ""
+zerolab_images:
+  restic: "restic/restic:0.19.1"

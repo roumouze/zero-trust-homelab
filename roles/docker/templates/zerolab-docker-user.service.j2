@@ -1,0 +1,15 @@
+# Managed by Ansible (ZeroLab docker role)
+[Unit]
+Description=ZeroLab DOCKER-USER Firewall Isolation
+After=docker.service network-online.target ufw.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zerolab-docker-user.sh
+ExecReload=/usr/local/sbin/zerolab-docker-user.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,225 @@
+---
+- name: Create ZeroLab stack directory hierarchy
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('root') }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop:
+    - { path: "{{ zerolab_stack_dir }}", mode: "0750" }
+    - { path: "{{ zerolab_stack_dir }}/unbound", owner: "1000", group: "1000", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/unbound/conf.d", owner: "1000", group: "1000", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/unbound/zones.d", owner: "1000", group: "1000", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/pihole", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/pihole/etc-pihole", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/wg-easy", mode: "0700" }
+    - { path: "{{ zerolab_stack_dir }}/npm", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/npm/data", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/npm/letsencrypt", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/monitoring", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/monitoring/beszel_data", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/monitoring/beszel_agent_data", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/monitoring/beszel_socket", mode: "0755" }
+    - { path: "{{ zerolab_stack_dir }}/monitoring/uptime_kuma", mode: "0755" }
+
+- name: Determine effective WireGuard public endpoint for client configs
+  ansible.builtin.set_fact:
+    zerolab_effective_endpoint: >-
+      {{ zerolab_public_endpoint
+         if (zerolab_public_endpoint | default('', true) | length > 0)
+         else (ansible_host | default(ansible_default_ipv4.address)) }}
+
+- name: Check whether wg-easy v15 SQLite database already exists (one-shot INIT_ guard)
+  ansible.builtin.stat:
+    path: "{{ zerolab_stack_dir }}/wg-easy/wg0.db"
+  register: zerolab_wg_easy_db
+  check_mode: false
+
+- name: Set wg-easy initial unattended bootstrap flag
+  ansible.builtin.set_fact:
+    zerolab_wg_easy_needs_init: "{{ not zerolab_wg_easy_db.stat.exists }}"
+
+- name: Deploy Unbound recursive DNSSEC resolver configuration
+  ansible.builtin.template:
+    src: unbound.conf.j2
+    dest: "{{ zerolab_stack_dir }}/unbound/unbound.conf"
+    owner: "1000"
+    group: "1000"
+    mode: "0644"
+  notify: Recreate compose stack
+
+- name: Deploy optional Unbound DoT forwarder fallback configuration
+  ansible.builtin.template:
+    src: unbound-dot-forward.conf.j2
+    dest: "{{ zerolab_stack_dir }}/unbound/conf.d/dot-forward.conf"
+    owner: "1000"
+    group: "1000"
+    mode: "0644"
+  when: unbound_enable_dot_fallback | bool
+  notify: Recreate compose stack
+
+- name: Remove Unbound DoT forwarder override when recursive mode is active
+  ansible.builtin.file:
+    path: "{{ zerolab_stack_dir }}/unbound/conf.d/dot-forward.conf"
+    state: absent
+  when: not (unbound_enable_dot_fallback | bool)
+  notify: Recreate compose stack
+
+- name: Deploy ZeroLab Compose secrets environment file
+  ansible.builtin.template:
+    src: zerolab.env.j2
+    dest: "{{ zerolab_stack_dir }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Recreate compose stack
+
+- name: Deploy ZeroLab docker-compose.yml
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ zerolab_stack_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0640"
+  notify: Recreate compose stack
+
+- name: Start and reconcile ZeroLab Compose stack
+  community.docker.docker_compose_v2:
+    project_src: "{{ zerolab_stack_dir }}"
+    state: present
+    remove_orphans: true
+  when: not ansible_check_mode
+
+- name: Wait for Unbound container to report healthy
+  ansible.builtin.command:
+    cmd: docker inspect --format='{{ '{{' }}.State.Health.Status{{ '}}' }}' zerolab-unbound
+  register: zerolab_unbound_health
+  until: zerolab_unbound_health.stdout | trim == 'healthy'
+  retries: 20
+  delay: 3
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Wait for Pi-hole container to report healthy
+  ansible.builtin.command:
+    cmd: docker inspect --format='{{ '{{' }}.State.Health.Status{{ '}}' }}' zerolab-pihole
+  register: zerolab_pihole_health
+  until: zerolab_pihole_health.stdout | trim == 'healthy'
+  retries: 30
+  delay: 3
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Wait for wg-easy container to report healthy
+  ansible.builtin.command:
+    cmd: docker inspect --format='{{ '{{' }}.State.Health.Status{{ '}}' }}' zerolab-wg-easy
+  register: zerolab_wg_health
+  until: zerolab_wg_health.stdout | trim == 'healthy'
+  retries: 30
+  delay: 3
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Wait for Nginx Proxy Manager container to report healthy
+  ansible.builtin.command:
+    cmd: docker inspect --format='{{ '{{' }}.State.Health.Status{{ '}}' }}' zerolab-npm
+  register: zerolab_npm_health
+  until: zerolab_npm_health.stdout | trim == 'healthy'
+  retries: 30
+  delay: 3
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Wait for selected monitoring container to report healthy
+  ansible.builtin.command:
+    cmd: >-
+      docker inspect --format='{{ '{{' }}.State.Health.Status{{ '}}' }}'
+      {{ 'zerolab-beszel' if monitoring_choice == 'beszel' else 'zerolab-uptime-kuma' }}
+  register: zerolab_mon_health
+  until: zerolab_mon_health.stdout | trim == 'healthy'
+  retries: 30
+  delay: 3
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Purge temporary wg-easy v15 INIT_PASSWORD after first initialization
+  when:
+    - zerolab_wg_easy_needs_init | bool
+    - not ansible_check_mode
+  block:
+    - name: Mark wg-easy unattended initialization complete
+      ansible.builtin.set_fact:
+        zerolab_wg_easy_needs_init: false
+
+    - name: Re-render .env without plaintext wg-easy INIT_PASSWORD
+      ansible.builtin.template:
+        src: zerolab.env.j2
+        dest: "{{ zerolab_stack_dir }}/.env"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Re-render docker-compose.yml without INIT_* bootstrap variables
+      ansible.builtin.template:
+        src: docker-compose.yml.j2
+        dest: "{{ zerolab_stack_dir }}/docker-compose.yml"
+        owner: root
+        group: root
+        mode: "0640"
+
+    - name: Recreate wg-easy cleanly without INIT_* secrets in environment
+      community.docker.docker_compose_v2:
+        project_src: "{{ zerolab_stack_dir }}"
+        services:
+          - wg-easy
+        state: present
+
+    - name: Wait for wg-easy to report healthy after INIT_* cleanup
+      ansible.builtin.command:
+        cmd: docker inspect --format='{{ '{{' }}.State.Health.Status{{ '}}' }}' zerolab-wg-easy
+      register: zerolab_wg_health_post
+      until: zerolab_wg_health_post.stdout | trim == 'healthy'
+      retries: 30
+      delay: 3
+      changed_when: false
+
+- name: Re-apply DOCKER-USER rules now that wg0 and Docker bridges are active
+  ansible.builtin.systemd:
+    name: zerolab-docker-user.service
+    state: restarted
+  when: not ansible_check_mode
+
+- name: Smoke-test Unbound DNSSEC validation directly inside dns_net (ad flag)
+  ansible.builtin.command:
+    cmd: docker exec zerolab-pihole dig +dnssec @{{ zerolab_unbound_ip }} -p 5335 cloudflare.com
+  register: zerolab_unbound_dig
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert Unbound returned DNSSEC Authenticated Data (ad) flag
+  ansible.builtin.assert:
+    that:
+      - "'flags:' in zerolab_unbound_dig.stdout"
+      - "' ad' in zerolab_unbound_dig.stdout"
+      - "'status: NOERROR' in zerolab_unbound_dig.stdout"
+    fail_msg: "Unbound DNSSEC check failed: {{ zerolab_unbound_dig.stdout }}"
+  when: not ansible_check_mode
+
+- name: Smoke-test Pi-hole + Unbound chain and internal domain resolution on 127.0.0.1:53
+  ansible.builtin.command:
+    cmd: dig +short @127.0.0.1 pihole.{{ internal_domain }}
+  register: zerolab_pihole_local_dig
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert Pi-hole resolved internal domain to NPM internal IP
+  ansible.builtin.assert:
+    that:
+      - (zerolab_pihole_local_dig.stdout | trim) == zerolab_npm_ip
+    fail_msg: >-
+      Expected pihole.{{ internal_domain }} to resolve to {{ zerolab_npm_ip }},
+      got '{{ zerolab_pihole_local_dig.stdout | trim }}'.
+  when: not ansible_check_mode

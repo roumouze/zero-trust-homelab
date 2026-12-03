@@ -1,0 +1,11 @@
+---
+- name: Converge ZeroLab full stack on Molecule VM
+  hosts: all
+  become: true
+  vars_files:
+    - ../../group_vars/all.yml
+  roles:
+    - role: hardening
+    - role: docker
+    - role: homelab_stack
+    - role: backup

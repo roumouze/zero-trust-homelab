@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Managed by Ansible (ZeroLab hardening role) — automated UFW lockout rollback.
+set -euo pipefail
+
+logger -t zerolab-ufw-rollback "Rollback timer fired! Restoring previous UFW state."
+
+if [[ -f /etc/ufw/user.rules.zerolab.bak && -f /etc/ufw/user6.rules.zerolab.bak ]]; then
+  cp -f /etc/ufw/user.rules.zerolab.bak /etc/ufw/user.rules
+  cp -f /etc/ufw/user6.rules.zerolab.bak /etc/ufw/user6.rules
+  ufw reload || ufw --force disable
+else
+  ufw --force disable
+fi

@@ -1,0 +1,19 @@
+# Managed by Ansible (ZeroLab hardening role) — do not edit manually.
+
+[DEFAULT]
+backend = systemd
+ignoreip = 127.0.0.1/8 ::1 {{ vpn_subnet_v4 }}
+bantime = {{ fail2ban_bantime }}
+findtime = {{ fail2ban_findtime }}
+maxretry = {{ fail2ban_maxretry }}
+bantime.increment = true
+bantime.factor = 2
+bantime.maxtime = 24h
+banaction = ufw
+
+[sshd]
+enabled = true
+port = {{ ssh_port }}
+filter = sshd
+mode = aggressive
+maxretry = {{ fail2ban_maxretry }}

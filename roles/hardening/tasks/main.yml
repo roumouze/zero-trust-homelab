@@ -1,0 +1,50 @@
+---
+- name: Run preflight checks and lockout guards
+  ansible.builtin.include_tasks:
+    file: preflight.yml
+    apply:
+      tags: [hardening, ssh, ufw]
+  tags: [hardening, ssh, ufw]
+
+- name: Configure hardened SSH daemon with lockout protection
+  ansible.builtin.include_tasks:
+    file: ssh.yml
+    apply:
+      tags: [hardening, ssh]
+  tags: [hardening, ssh]
+
+- name: Configure kernel sysctl hardening
+  ansible.builtin.include_tasks:
+    file: sysctl.yml
+    apply:
+      tags: [hardening, sysctl]
+  tags: [hardening, sysctl]
+
+- name: Configure UFW deny-all firewall with rollback timer
+  ansible.builtin.include_tasks:
+    file: ufw.yml
+    apply:
+      tags: [hardening, ufw]
+  tags: [hardening, ufw]
+
+- name: Configure Fail2Ban intrusion prevention
+  ansible.builtin.include_tasks:
+    file: fail2ban.yml
+    apply:
+      tags: [hardening, fail2ban]
+  tags: [hardening, fail2ban]
+
+- name: Configure timezone, NTP, and unattended security upgrades
+  ansible.builtin.include_tasks:
+    file: unattended_upgrades.yml
+    apply:
+      tags: [hardening, updates]
+  tags: [hardening, updates]
+
+- name: Configure auditd baseline rules
+  ansible.builtin.include_tasks:
+    file: auditd.yml
+    apply:
+      tags: [hardening, auditd]
+  when: auditd_enabled | bool
+  tags: [hardening, auditd]

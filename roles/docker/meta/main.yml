@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  author: ZeroLab
+  description: Installs Docker Engine + Compose v2 plugin with daemon hardening and DOCKER-USER firewall isolation.
+  license: MIT
+  min_ansible_core_version: "2.15"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Debian
+      versions:
+        - bookworm
+dependencies: []

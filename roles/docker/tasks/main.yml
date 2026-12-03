@@ -1,0 +1,21 @@
+---
+- name: Install Docker Engine and Compose v2 plugin
+  ansible.builtin.include_tasks:
+    file: install.yml
+    apply:
+      tags: [docker]
+  tags: [docker]
+
+- name: Configure hardened Docker daemon and admin group membership
+  ansible.builtin.include_tasks:
+    file: configure.yml
+    apply:
+      tags: [docker]
+  tags: [docker]
+
+- name: Configure persistent DOCKER-USER iptables isolation
+  ansible.builtin.include_tasks:
+    file: firewall.yml
+    apply:
+      tags: [docker, firewall]
+  tags: [docker, firewall]

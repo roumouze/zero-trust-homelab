@@ -1,0 +1,32 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "labels": ["dependencies", "security"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track pinned container image tags in group_vars/all.yml",
+      "managerFilePatterns": ["/^group_vars/all\\.yml$/"],
+      "matchStrings": [
+        "\\s+(?:wg_easy|pihole|unbound|npm|beszel|beszel_agent|uptime_kuma|restic):\\s+\"(?<depName>[^:\"]+):(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Track pinned Ansible Galaxy collections in requirements.yml",
+      "managerFilePatterns": ["/^requirements\\.yml$/"],
+      "matchStrings": [
+        "- name:\\s+(?<depName>[^\\s]+)\\s+version:\\s+\"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "galaxy-collection"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchDatasources": ["docker"],
+      "pinDigests": false,
+      "separateMajorMinor": true
+    }
+  ]
+}

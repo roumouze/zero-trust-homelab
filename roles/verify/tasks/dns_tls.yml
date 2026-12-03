@@ -1,0 +1,86 @@
+---
+- name: Verify Unbound resolves DNSSEC-signed domain with AD flag
+  ansible.builtin.command:
+    cmd: "docker exec zerolab-pihole dig +dnssec @{{ zerolab_unbound_ip }} -p 5335 cloudflare.com"
+  register: zerolab_verify_dnssec_ok
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert Unbound DNSSEC AD flag and NOERROR
+  ansible.builtin.assert:
+    that:
+      - "'status: NOERROR' in zerolab_verify_dnssec_ok.stdout"
+      - "' ad' in zerolab_verify_dnssec_ok.stdout"
+    fail_msg: "Unbound DNSSEC validation failed: {{ zerolab_verify_dnssec_ok.stdout }}"
+  when: not ansible_check_mode
+
+- name: Verify Unbound rejects broken DNSSEC signature (dnssec-failed.org -> SERVFAIL)
+  ansible.builtin.command:
+    cmd: "docker exec zerolab-pihole dig @{{ zerolab_unbound_ip }} -p 5335 dnssec-failed.org"
+  register: zerolab_verify_dnssec_fail
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert bogus DNSSEC domain returns SERVFAIL
+  ansible.builtin.assert:
+    that:
+      - "'status: SERVFAIL' in zerolab_verify_dnssec_fail.stdout"
+    fail_msg: "Expected SERVFAIL for dnssec-failed.org, got: {{ zerolab_verify_dnssec_fail.stdout }}"
+  when: not ansible_check_mode
+
+- name: Verify Pi-hole blocks known ad/tracking domain (doubleclick.net -> 0.0.0.0)
+  ansible.builtin.command:
+    cmd: "dig +short @127.0.0.1 doubleclick.net"
+  register: zerolab_verify_adblock
+  until: (zerolab_verify_adblock.stdout | trim) == '0.0.0.0'
+  retries: 6
+  delay: 5
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert Pi-hole returned 0.0.0.0 for blocked domain
+  ansible.builtin.assert:
+    that:
+      - (zerolab_verify_adblock.stdout | trim) == '0.0.0.0'
+    fail_msg: "Expected Pi-hole to block doubleclick.net with 0.0.0.0, got '{{ zerolab_verify_adblock.stdout | trim }}'."
+  when: not ansible_check_mode
+
+- name: Verify internal service FQDNs resolve to NPM internal IP
+  ansible.builtin.command:
+    cmd: "dig +short @127.0.0.1 {{ item.subdomain }}.{{ internal_domain }}"
+  register: zerolab_verify_internal_dns
+  loop: "{{ zerolab_services }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert all internal service domains resolve to {{ zerolab_npm_ip }}
+  ansible.builtin.assert:
+    that:
+      - (item.stdout | trim) == zerolab_npm_ip
+    fail_msg: >-
+      Expected {{ item.item.subdomain }}.{{ internal_domain }} -> {{ zerolab_npm_ip }},
+      got '{{ item.stdout | trim }}'.
+  loop: "{{ zerolab_verify_internal_dns.results }}"
+  when: not ansible_check_mode
+
+- name: Verify HTTPS proxy routing through NPM for all internal services
+  ansible.builtin.command:
+    cmd: >-
+      curl -sS -o /dev/null -w '%{http_code}'
+      {{ '--cacert ' + zerolab_stack_dir + '/certs/zerolab-ca.crt' if tls_mode == 'internal_ca' else '' }}
+      --resolve {{ item.subdomain }}.{{ internal_domain }}:443:{{ zerolab_npm_ip }}
+      https://{{ item.subdomain }}.{{ internal_domain }}
+  register: zerolab_verify_https
+  loop: "{{ zerolab_services }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert every internal HTTPS endpoint responds cleanly via TLS
+  ansible.builtin.assert:
+    that:
+      - (item.stdout | trim) in ['200', '301', '302', '401']
+    fail_msg: >-
+      Expected HTTP 200/301/302/401 from https://{{ item.item.subdomain }}.{{ internal_domain }},
+      got '{{ item.stdout | trim }}'.
+  loop: "{{ zerolab_verify_https.results }}"
+  when: not ansible_check_mode

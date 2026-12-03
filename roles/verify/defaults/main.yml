@@ -1,0 +1,17 @@
+---
+zerolab_public_interface: ""
+ssh_mode: "bootstrap"
+ssh_port: 2222
+vpn_port: 51820
+vpn_gateway_ip: "10.8.0.1"
+internal_domain: "home.arpa"
+monitoring_choice: "beszel"
+zerolab_unbound_ip: "172.28.10.20"
+zerolab_npm_ip: "172.28.20.10"
+zerolab_stack_dir: "/opt/zerolab"
+tls_mode: "internal_ca"
+zerolab_services:
+  - subdomain: "npm"
+  - subdomain: "pihole"
+  - subdomain: "wg"
+  - subdomain: "status"

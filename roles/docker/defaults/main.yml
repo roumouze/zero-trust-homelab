@@ -1,0 +1,8 @@
+---
+zerolab_admin_user: "zerolab"
+zerolab_public_interface: ""
+docker_log_max_size: "10m"
+docker_log_max_file: "3"
+docker_dns_subnet: "172.28.10.0/24"
+docker_proxy_subnet: "172.28.20.0/24"
+docker_monitoring_subnet: "172.28.30.0/24"

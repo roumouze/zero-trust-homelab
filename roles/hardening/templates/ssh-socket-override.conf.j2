@@ -1,0 +1,4 @@
+# Managed by Ansible (ZeroLab hardening role) — Ubuntu 24.04+ ssh.socket override
+[Socket]
+ListenStream=
+ListenStream={{ (vpn_gateway_ip + ':' + (ssh_port | string)) if ssh_mode == 'strict' else (ssh_port | string) }}

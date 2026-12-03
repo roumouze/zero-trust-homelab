@@ -1,0 +1,7 @@
+---
+- name: Reload systemd and restart backup timer
+  ansible.builtin.systemd:
+    name: zerolab-backup.timer
+    state: restarted
+    daemon_reload: true
+  listen: Reload backup timer

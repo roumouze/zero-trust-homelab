@@ -1,0 +1,21 @@
+---
+- name: Verify exposed network surface, UFW, wg0, and DOCKER-USER rules
+  ansible.builtin.include_tasks:
+    file: network.yml
+    apply:
+      tags: [verify]
+  tags: [verify]
+
+- name: Verify all ZeroLab containers are running and healthy
+  ansible.builtin.include_tasks:
+    file: containers.yml
+    apply:
+      tags: [verify]
+  tags: [verify]
+
+- name: Verify Unbound DNSSEC, Pi-hole blocking, internal DNS, and HTTPS routing
+  ansible.builtin.include_tasks:
+    file: dns_tls.yml
+    apply:
+      tags: [verify]
+  tags: [verify]

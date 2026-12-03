@@ -1,0 +1,129 @@
+---
+# =============================================================================
+# ZeroLab — Non-Secret Configuration (group_vars/all.yml)
+# Override per-host or via extra-vars (-e) as needed.
+# Secrets belong strictly in group_vars/vault.yml (encrypted with ansible-vault).
+# =============================================================================
+
+# --- Host & Admin Identity ---------------------------------------------------
+zerolab_timezone: "UTC"
+zerolab_admin_user: "zerolab"
+# Optional: public key injected into zerolab_admin_user's authorized_keys.
+# If empty, existing ~/.ssh/authorized_keys for zerolab_admin_user or ansible_user is preserved.
+zerolab_admin_ssh_public_key: ""
+# Leave empty to auto-detect from ansible_default_ipv4.interface
+zerolab_public_interface: ""
+# Public IP or DNS name WireGuard clients connect to (defaults to ansible_host)
+zerolab_public_endpoint: ""
+zerolab_stack_dir: "/opt/zerolab"
+
+# --- SSH & Lockout Protection ------------------------------------------------
+# bootstrap: key-only auth allowed from Internet on ssh_port (required for initial run)
+# strict:    SSH allowed ONLY over wg0 (10.8.0.1); refuses to enable unless wg0 is up
+ssh_mode: "bootstrap"
+ssh_port: 2222
+ssh_allow_users:
+  - "{{ zerolab_admin_user }}"
+ssh_max_auth_tries: 3
+ssh_login_grace_time: "30s"
+# Seconds before automatic UFW safety rollback restores prior firewall state if unconfirmed
+ufw_rollback_timeout: 120
+
+# --- Host Hardening ----------------------------------------------------------
+zerolab_auto_reboot: false
+auditd_enabled: true
+fail2ban_bantime: "1h"
+fail2ban_findtime: "10m"
+fail2ban_maxretry: 5
+
+# --- WireGuard VPN (wg-easy v15) ---------------------------------------------
+vpn_port: 51820
+vpn_subnet_v4: "10.8.0.0/24"
+# wg-easy v15 requires IPv6 CIDR whenever IPv4 CIDR is set via INIT_* variables
+vpn_subnet_v6: "fd08:4242:4242::/64"
+vpn_gateway_ip: "10.8.0.1"
+vpn_allowed_ips: "0.0.0.0/0, ::/0"
+wg_easy_admin_user: "admin"
+wg_easy_ui_port: 51821
+
+# --- Internal DNS (Pi-hole v6 + Unbound) -------------------------------------
+# RFC 8375 reserved home domain (avoids .local RFC 6762 mDNS collisions)
+internal_domain: "home.arpa"
+unbound_enable_dot_fallback: false
+unbound_dot_upstreams:
+  - "9.9.9.9@853#dns.quad9.net"
+  - "1.1.1.1@853#cloudflare-dns.com"
+pihole_adlists:
+  - "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+
+# --- Dedicated Docker Networks & Static IPs ----------------------------------
+docker_dns_subnet: "172.28.10.0/24"
+docker_proxy_subnet: "172.28.20.0/24"
+docker_monitoring_subnet: "172.28.30.0/24"
+
+zerolab_pihole_ip: "172.28.10.10"
+zerolab_unbound_ip: "172.28.10.20"
+zerolab_pihole_proxy_ip: "172.28.20.11"
+zerolab_npm_ip: "172.28.20.10"
+zerolab_proxy_gateway_ip: "172.28.20.1"
+zerolab_monitoring_ip: "172.28.20.20"
+
+# --- TLS & Reverse Proxy (Nginx Proxy Manager) -------------------------------
+# internal_ca:     Ansible-generated Root CA + SAN cert for *.<internal_domain>
+# letsencrypt_dns: Let's Encrypt DNS-01 via provider API token (port 80 stays closed)
+tls_mode: "internal_ca"
+letsencrypt_dns_provider: "cloudflare"
+
+# --- Monitoring & Alerting ---------------------------------------------------
+# beszel | uptime_kuma
+monitoring_choice: "beszel"
+# Zero-trust default: keep docker.sock unmounted unless container stats are explicitly wanted
+beszel_enable_docker_socket: false
+# none | telegram | discord
+alert_provider: "none"
+alert_telegram_chat_id: ""
+
+# --- Service Catalog (Drives Pi-hole Local DNS & NPM Proxy Hosts) ------------
+zerolab_services:
+  - name: "npm"
+    subdomain: "npm"
+    upstream_host: "127.0.0.1"
+    upstream_port: 81
+    scheme: "http"
+    websocket: true
+  - name: "pihole"
+    subdomain: "pihole"
+    upstream_host: "{{ zerolab_pihole_proxy_ip }}"
+    upstream_port: 8080
+    scheme: "http"
+    websocket: false
+  - name: "wg-easy"
+    subdomain: "wg"
+    upstream_host: "{{ zerolab_proxy_gateway_ip }}"
+    upstream_port: "{{ wg_easy_ui_port }}"
+    scheme: "http"
+    websocket: true
+  - name: "monitoring"
+    subdomain: "status"
+    upstream_host: "{{ zerolab_monitoring_ip }}"
+    upstream_port: "{{ 8090 if monitoring_choice == 'beszel' else 3001 }}"
+    scheme: "http"
+    websocket: true
+
+# --- Encrypted Backup (Restic) -----------------------------------------------
+backup_enabled: false
+backup_target: "/var/backups/zerolab-restic"
+backup_schedule: "03:15:00"
+backup_retention_daily: 7
+backup_retention_weekly: 4
+
+# --- Pinned Container Image Tags (Never :latest) -----------------------------
+zerolab_images:
+  wg_easy: "ghcr.io/wg-easy/wg-easy:15.5.0"
+  pihole: "pihole/pihole:2026.11.0"
+  unbound: "madnuttah/unbound:1.26.1-0"
+  npm: "jc21/nginx-proxy-manager:2.17.1"
+  beszel: "henrygd/beszel:0.21.2"
+  beszel_agent: "henrygd/beszel-agent:0.21.2"
+  uptime_kuma: "louislam/uptime-kuma:2.5.13"
+  restic: "restic/restic:0.19.1"

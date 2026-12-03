@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  author: ZeroLab
+  description: Post-deployment zero-trust verification suite (ports, DOCKER-USER, healthchecks, DNSSEC, Pi-hole, internal TLS).
+  license: MIT
+  min_ansible_core_version: "2.15"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Debian
+      versions:
+        - bookworm
+dependencies: []

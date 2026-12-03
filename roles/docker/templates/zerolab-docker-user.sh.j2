@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Managed by Ansible (ZeroLab docker role) — prevents Docker from bypassing UFW.
+# Docker appends DNAT'd container port rules to the DOCKER chain, bypassing UFW's
+# INPUT chain. DOCKER-USER is evaluated BEFORE DOCKER in the FORWARD chain.
+set -euo pipefail
+
+PUBLIC_IFACE="{{ zerolab_docker_public_iface }}"
+
+apply_rules() {
+  local cmd="$1"
+  if ! "${cmd}" -L DOCKER-USER -n >/dev/null 2>&1; then
+    return 0
+  fi
+
+  "${cmd}" -F DOCKER-USER
+
+  # 1. Permit return traffic for outbound requests initiated by containers (e.g. Unbound -> root DNS)
+  "${cmd}" -A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+
+  # 2. Permit traffic arriving via the WireGuard tunnel interface
+  "${cmd}" -A DOCKER-USER -i wg0 -j RETURN
+
+  # 3. Permit loopback and intra-stack ZeroLab bridge traffic
+  "${cmd}" -A DOCKER-USER -i lo -j RETURN
+  "${cmd}" -A DOCKER-USER -i br-zerolab-+ -j RETURN
+
+  # 4. Drop unsolicited inbound traffic from the WAN interface targeting any Docker container
+  "${cmd}" -A DOCKER-USER -i "${PUBLIC_IFACE}" -j DROP
+
+  # 5. Return remaining local traffic to Docker's chain
+  "${cmd}" -A DOCKER-USER -j RETURN
+}
+
+apply_rules iptables
+apply_rules ip6tables

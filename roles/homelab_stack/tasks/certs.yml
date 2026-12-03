@@ -1,0 +1,116 @@
+---
+- name: Ensure OpenSSL is installed for internal CA certificate generation
+  ansible.builtin.apt:
+    name: openssl
+    state: present
+
+- name: Create ZeroLab internal CA directory
+  ansible.builtin.file:
+    path: "{{ zerolab_stack_dir }}/certs"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Generate ZeroLab Internal Root CA private key (ECDSA P-256)
+  ansible.builtin.command:
+    cmd: >-
+      openssl ecparam -name prime256v1 -genkey -noout
+      -out {{ zerolab_stack_dir }}/certs/zerolab-ca.key
+    creates: "{{ zerolab_stack_dir }}/certs/zerolab-ca.key"
+
+- name: Enforce strict permissions on Root CA private key
+  ansible.builtin.file:
+    path: "{{ zerolab_stack_dir }}/certs/zerolab-ca.key"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Generate ZeroLab Internal Root CA self-signed certificate (10 years)
+  ansible.builtin.command:
+    cmd: >-
+      openssl req -x509 -new -nodes
+      -key {{ zerolab_stack_dir }}/certs/zerolab-ca.key
+      -sha256 -days 3650
+      -subj "/C=XX/O=ZeroLab/CN=ZeroLab Internal Root CA"
+      -addext "basicConstraints=critical,CA:TRUE"
+      -addext "keyUsage=critical,digitalSignature,cRLSign,keyCertSign"
+      -out {{ zerolab_stack_dir }}/certs/zerolab-ca.crt
+    creates: "{{ zerolab_stack_dir }}/certs/zerolab-ca.crt"
+
+- name: Enforce permissions on Root CA certificate
+  ansible.builtin.file:
+    path: "{{ zerolab_stack_dir }}/certs/zerolab-ca.crt"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Deploy OpenSSL SAN extension configuration for wildcard internal domain
+  ansible.builtin.copy:
+    dest: "{{ zerolab_stack_dir }}/certs/wildcard-ext.cnf"
+    content: |
+      authorityKeyIdentifier=keyid,issuer
+      basicConstraints=CA:FALSE
+      keyUsage = digitalSignature, nonRepudiation, keyEncipherment, dataEncipherment
+      extendedKeyUsage = serverAuth
+      subjectAltName = @alt_names
+
+      [alt_names]
+      DNS.1 = *.{{ internal_domain }}
+      DNS.2 = {{ internal_domain }}
+    owner: root
+    group: root
+    mode: "0644"
+  register: zerolab_ext_cnf
+
+- name: Generate wildcard leaf private key (ECDSA P-256)
+  ansible.builtin.command:
+    cmd: >-
+      openssl ecparam -name prime256v1 -genkey -noout
+      -out {{ zerolab_stack_dir }}/certs/zerolab-wildcard.key
+    creates: "{{ zerolab_stack_dir }}/certs/zerolab-wildcard.key"
+
+- name: Enforce strict permissions on wildcard leaf private key
+  ansible.builtin.file:
+    path: "{{ zerolab_stack_dir }}/certs/zerolab-wildcard.key"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Check if wildcard certificate already exists
+  ansible.builtin.stat:
+    path: "{{ zerolab_stack_dir }}/certs/zerolab-wildcard.crt"
+  register: zerolab_wildcard_crt_stat
+  check_mode: false
+
+- name: Generate CSR and sign wildcard certificate with ZeroLab Internal Root CA
+  when: (not zerolab_wildcard_crt_stat.stat.exists) or (zerolab_ext_cnf.changed | default(false))
+  block:
+    - name: Create CSR for *.{{ internal_domain }}
+      ansible.builtin.command:
+        cmd: >-
+          openssl req -new
+          -key {{ zerolab_stack_dir }}/certs/zerolab-wildcard.key
+          -subj "/C=XX/O=ZeroLab/CN=*.{{ internal_domain }}"
+          -out {{ zerolab_stack_dir }}/certs/zerolab-wildcard.csr
+      changed_when: true
+
+    - name: Sign wildcard certificate (825 days)
+      ansible.builtin.command:
+        cmd: >-
+          openssl x509 -req
+          -in {{ zerolab_stack_dir }}/certs/zerolab-wildcard.csr
+          -CA {{ zerolab_stack_dir }}/certs/zerolab-ca.crt
+          -CAkey {{ zerolab_stack_dir }}/certs/zerolab-ca.key
+          -CAcreateserial
+          -out {{ zerolab_stack_dir }}/certs/zerolab-wildcard.crt
+          -days 825 -sha256
+          -extfile {{ zerolab_stack_dir }}/certs/wildcard-ext.cnf
+      changed_when: true
+
+    - name: Enforce permissions on wildcard certificate
+      ansible.builtin.file:
+        path: "{{ zerolab_stack_dir }}/certs/zerolab-wildcard.crt"
+        owner: root
+        group: root
+        mode: "0644"

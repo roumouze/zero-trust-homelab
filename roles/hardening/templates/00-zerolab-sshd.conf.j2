@@ -1,0 +1,40 @@
+# Managed by Ansible (ZeroLab hardening role) — do not edit manually.
+# Named 00-zerolab.conf so OpenSSH first-match-wins overrides cloud-init defaults.
+
+Port {{ ssh_port }}
+ListenAddress {{ vpn_gateway_ip if ssh_mode == 'strict' else '0.0.0.0' }}
+AddressFamily inet
+
+# Authentication hardening
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PermitEmptyPasswords no
+UsePAM yes
+AllowUsers {{ ssh_allow_users | join(' ') }}
+
+# Brute-force and session limits
+MaxAuthTries {{ ssh_max_auth_tries }}
+LoginGraceTime {{ ssh_login_grace_time }}
+MaxSessions 3
+ClientAliveInterval 300
+ClientAliveCountMax 2
+
+# Attack surface reduction
+X11Forwarding no
+AllowAgentForwarding no
+AllowTcpForwarding no
+PermitTunnel no
+PrintMotd no
+
+# Auditability (logs public key fingerprint on login)
+SyslogFacility AUTH
+LogLevel VERBOSE
+
+# Modern cryptography (compatible with OpenSSH 8.9+ / Ubuntu 22.04, 24.04 & Debian 12)
+KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256

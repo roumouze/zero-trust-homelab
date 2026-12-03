@@ -1,0 +1,23 @@
+# Local inventory & secrets (never commit)
+inventory.ini
+group_vars/vault.yml
+.vault_pass*
+*.vault
+
+# Ansible runtime & caches
+.ansible_cache/
+*.retry
+*.bak
+
+# Molecule & virtual environments
+.molecule/
+.vagrant/
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp

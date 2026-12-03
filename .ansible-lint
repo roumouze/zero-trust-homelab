@@ -1,0 +1,14 @@
+---
+profile: production
+
+exclude_paths:
+  - .github/
+  - .ansible_cache/
+  - .molecule/
+  - .vagrant/
+  - molecule/
+
+warn_list:
+  # Top-level playbook variables (ssh_mode, ssh_port, vpn_port, tls_mode, etc.)
+  # are intentionally exposed without role prefixes for clean CLI (-e) overrides.
+  - var-naming[no-role-prefix]

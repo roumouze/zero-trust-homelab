@@ -1,0 +1,38 @@
+---
+- name: Determine effective public interface for DOCKER-USER rules
+  ansible.builtin.set_fact:
+    zerolab_docker_public_iface: >-
+      {{ zerolab_public_interface
+         if (zerolab_public_interface | default('', true) | length > 0)
+         else (ansible_default_ipv4.interface | default('')) }}
+
+- name: Assert public interface is available for DOCKER-USER rules
+  ansible.builtin.assert:
+    that:
+      - zerolab_docker_public_iface | length > 0
+    fail_msg: "Public network interface could not be determined for DOCKER-USER firewall rules."
+
+- name: Deploy DOCKER-USER iptables enforcement script
+  ansible.builtin.template:
+    src: zerolab-docker-user.sh.j2
+    dest: /usr/local/sbin/zerolab-docker-user.sh
+    owner: root
+    group: root
+    mode: "0700"
+  notify: Reload docker firewall
+
+- name: Deploy systemd service for persistent DOCKER-USER rules
+  ansible.builtin.template:
+    src: zerolab-docker-user.service.j2
+    dest: /etc/systemd/system/zerolab-docker-user.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload docker firewall
+
+- name: Ensure zerolab-docker-user service is enabled and started
+  ansible.builtin.systemd:
+    name: zerolab-docker-user.service
+    enabled: true
+    state: started
+    daemon_reload: true

@@ -1,0 +1,192 @@
+---
+- name: Install UFW package
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Ensure UFW default forward policy is DROP (explicit wg0 routes only)
+  ansible.builtin.lineinfile:
+    path: /etc/default/ufw
+    regexp: '^DEFAULT_FORWARD_POLICY='
+    line: 'DEFAULT_FORWARD_POLICY="DROP"'
+    state: present
+  register: zerolab_ufw_forward_policy
+
+- name: Check current UFW status and rules
+  ansible.builtin.command:
+    cmd: ufw status verbose
+  register: zerolab_ufw_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Deploy UFW safety rollback script
+  ansible.builtin.template:
+    src: zerolab-ufw-rollback.sh.j2
+    dest: /usr/local/sbin/zerolab-ufw-rollback.sh
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Determine whether UFW safety rollback timer should be armed
+  ansible.builtin.set_fact:
+    zerolab_arm_ufw_rollback: >-
+      {{ ('Status: inactive' in (zerolab_ufw_status.stdout | default(''))) or
+         (ssh_mode == 'strict') or
+         (zerolab_ufw_forward_policy.changed | default(false)) }}
+
+- name: Snapshot existing UFW user rules prior to firewall update
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ item }}.zerolab.bak"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0640"
+  loop:
+    - /etc/ufw/user.rules
+    - /etc/ufw/user6.rules
+  changed_when: false
+  when:
+    - zerolab_arm_ufw_rollback | bool
+    - not ansible_check_mode
+
+- name: Ensure any stale UFW rollback timer is cleared before arming
+  ansible.builtin.command:
+    cmd: systemctl stop zerolab-ufw-rollback.timer zerolab-ufw-rollback.service
+  changed_when: false
+  failed_when: false
+  when:
+    - zerolab_arm_ufw_rollback | bool
+    - not ansible_check_mode
+
+- name: Arm timed UFW safety rollback ({{ ufw_rollback_timeout }}s) before applying rules
+  ansible.builtin.command:
+    cmd: >-
+      systemd-run --unit=zerolab-ufw-rollback --on-active={{ ufw_rollback_timeout }}s
+      /usr/local/sbin/zerolab-ufw-rollback.sh
+  changed_when: false
+  when:
+    - zerolab_arm_ufw_rollback | bool
+    - not ansible_check_mode
+
+- name: Apply UFW rules inside rollback-protected block
+  block:
+    - name: Allow WireGuard UDP port on public interface
+      community.general.ufw:
+        rule: allow
+        interface: "{{ zerolab_effective_public_interface }}"
+        direction: in
+        port: "{{ vpn_port | string }}"
+        proto: udp
+        comment: "ZeroLab WireGuard VPN"
+
+    - name: Allow SSH on target port in bootstrap mode
+      community.general.ufw:
+        rule: allow
+        port: "{{ ssh_port | string }}"
+        proto: tcp
+        comment: "ZeroLab SSH bootstrap"
+      when: ssh_mode == 'bootstrap'
+
+    - name: Allow SSH strictly through wg0 in strict mode
+      community.general.ufw:
+        rule: allow
+        interface: wg0
+        direction: in
+        to_ip: "{{ vpn_gateway_ip }}"
+        port: "{{ ssh_port | string }}"
+        proto: tcp
+        comment: "ZeroLab SSH strict wg0"
+      when: ssh_mode == 'strict'
+
+    - name: Remove public bootstrap SSH rule when in strict mode
+      community.general.ufw:
+        rule: allow
+        port: "{{ ssh_port | string }}"
+        proto: tcp
+        delete: true
+      when: ssh_mode == 'strict'
+
+    - name: Remove legacy SSH port 22 rule if ssh_port was changed
+      community.general.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+        delete: true
+      when: (ssh_port | int) != 22
+
+    - name: Remove legacy OpenSSH app profile rule if present
+      community.general.ufw:
+        rule: allow
+        name: OpenSSH
+        delete: true
+      when: (ssh_port | int) != 22 or ssh_mode == 'strict'
+
+    - name: Allow forwarded traffic entering from WireGuard wg0
+      community.general.ufw:
+        route: true
+        rule: allow
+        interface_in: wg0
+        comment: "ZeroLab WireGuard forward in"
+
+    - name: Allow forwarded traffic exiting to WireGuard wg0
+      community.general.ufw:
+        route: true
+        rule: allow
+        interface_out: wg0
+        comment: "ZeroLab WireGuard forward out"
+
+    - name: Enable UFW logging (low)
+      community.general.ufw:
+        logging: "low"
+
+    - name: Set default outgoing policy to allow
+      community.general.ufw:
+        default: allow
+        direction: outgoing
+
+    - name: Set default incoming policy to deny
+      community.general.ufw:
+        default: deny
+        direction: incoming
+
+    - name: Enable UFW firewall
+      community.general.ufw:
+        state: enabled
+
+    - name: Reload UFW if forward policy changed
+      community.general.ufw:
+        state: reloaded
+      when: zerolab_ufw_forward_policy.changed | default(false)
+
+    - name: Verify SSH remains reachable after UFW update
+      ansible.builtin.wait_for:
+        host: "{{ vpn_gateway_ip if ssh_mode == 'strict' else (ansible_host | default('127.0.0.1')) }}"
+        port: "{{ ssh_port | int }}"
+        state: started
+        timeout: 15
+      delegate_to: "{{ 'localhost' if (ssh_mode == 'bootstrap' and ansible_connection | default('ssh') != 'local') else inventory_hostname }}"
+      become: false
+      when: not ansible_check_mode
+
+  always:
+    - name: Disarm UFW safety rollback timer once connectivity is verified
+      ansible.builtin.command:
+        cmd: systemctl stop zerolab-ufw-rollback.timer zerolab-ufw-rollback.service
+      changed_when: false
+      failed_when: false
+      when:
+        - zerolab_arm_ufw_rollback | bool
+        - not ansible_check_mode
+
+    - name: Reset failed state of rollback unit if any
+      ansible.builtin.command:
+        cmd: systemctl reset-failed zerolab-ufw-rollback.timer zerolab-ufw-rollback.service
+      changed_when: false
+      failed_when: false
+      when:
+        - zerolab_arm_ufw_rollback | bool
+        - not ansible_check_mode

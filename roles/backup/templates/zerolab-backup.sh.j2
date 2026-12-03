@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Managed by Ansible (ZeroLab backup role) — encrypted Restic backup via pinned image.
+set -euo pipefail
+
+# shellcheck disable=SC1091
+source /etc/zerolab/restic.env
+
+RESTIC_IMAGE="{{ zerolab_images.restic }}"
+STACK_DIR="{{ zerolab_stack_dir }}"
+LOCAL_TARGET="{{ backup_target if (':' not in backup_target) else '' }}"
+
+send_failure_alert() {
+  local msg="ZeroLab backup FAILED on $(hostname -f) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ "${ALERT_PROVIDER:-none}" == "discord" && -n "${ALERT_WEBHOOK_OR_TOKEN:-}" ]]; then
+    curl -fsS -H "Content-Type: application/json" \
+      -d "{\"content\": \"[ALERT] ${msg}\"}" \
+      "${ALERT_WEBHOOK_OR_TOKEN}" >/dev/null || true
+  elif [[ "${ALERT_PROVIDER:-none}" == "telegram" && -n "${ALERT_WEBHOOK_OR_TOKEN:-}" && -n "${ALERT_TELEGRAM_CHAT_ID:-}" ]]; then
+    curl -fsS -X POST \
+      "https://api.telegram.org/bot${ALERT_WEBHOOK_OR_TOKEN}/sendMessage" \
+      -d "chat_id=${ALERT_TELEGRAM_CHAT_ID}" \
+      -d "text=[ALERT] ${msg}" >/dev/null || true
+  fi
+}
+
+trap send_failure_alert ERR
+
+DOCKER_MOUNTS=(-v "${STACK_DIR}:/source:ro")
+if [[ -n "${LOCAL_TARGET}" ]]; then
+  DOCKER_MOUNTS+=(-v "${LOCAL_TARGET}:/backup:rw")
+fi
+
+run_restic() {
+  docker run --rm \
+    --read-only \
+    --cap-drop=ALL \
+    --security-opt no-new-privileges:true \
+    --env-file /etc/zerolab/restic.env \
+    --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+    "${DOCKER_MOUNTS[@]}" \
+    "${RESTIC_IMAGE}" "$@"
+}
+
+if ! run_restic snapshots >/dev/null 2>&1; then
+  run_restic init
+fi
+
+run_restic backup /source --tag zerolab --exclude "/source/monitoring/beszel_socket"
+run_restic forget --keep-daily {{ backup_retention_daily }} --keep-weekly {{ backup_retention_weekly }} --prune
+run_restic check

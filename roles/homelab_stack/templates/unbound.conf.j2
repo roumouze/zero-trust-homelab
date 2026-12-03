@@ -1,0 +1,49 @@
+# Managed by Ansible (ZeroLab homelab_stack role) — do not edit manually.
+server:
+    verbosity: 1
+    interface: 0.0.0.0@5335
+    do-ip4: yes
+    do-udp: yes
+    do-tcp: yes
+    # Disable IPv6 queries inside IPv4-only Docker dns_net to avoid unnecessary timeouts
+    do-ip6: no
+
+    # Least-privilege access control: accept queries only from loopback and dns_net
+    access-control: 127.0.0.0/8 allow
+    access-control: {{ docker_dns_subnet }} allow
+    access-control: 0.0.0.0/0 refuse
+
+    # Root hints & RFC 5011 DNSSEC trust anchor (managed inside unbound_iana volume)
+    root-hints: "/usr/local/unbound/iana.d/root.hints"
+    auto-trust-anchor-file: "/usr/local/unbound/iana.d/root.key"
+
+    # Privacy & DNSSEC hardening
+    qname-minimisation: yes
+    harden-glue: yes
+    harden-dnssec-stripped: yes
+    harden-algo-downgrade: yes
+    harden-below-nxdomain: yes
+    use-caps-for-id: no
+    hide-identity: yes
+    hide-version: yes
+    minimal-responses: yes
+    edns-buffer-size: 1232
+
+    # Caching & performance
+    prefetch: yes
+    prefetch-key: yes
+    rrset-roundrobin: yes
+    cache-min-ttl: 300
+    cache-max-ttl: 86400
+    so-reuseport: yes
+    num-threads: 2
+
+    # DNS rebinding protection (external domains cannot resolve to RFC1918/ULA)
+    private-address: 192.168.0.0/16
+    private-address: 169.254.0.0/16
+    private-address: 172.16.0.0/12
+    private-address: 10.0.0.0/8
+    private-address: fd00::/8
+    private-address: fe80::/10
+
+include-toplevel: "/usr/local/unbound/conf.d/*.conf"

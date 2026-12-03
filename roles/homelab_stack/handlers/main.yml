@@ -1,0 +1,13 @@
+---
+- name: Restart systemd-resolved
+  ansible.builtin.systemd:
+    name: systemd-resolved
+    state: restarted
+  listen: Restart systemd-resolved
+
+- name: Recreate ZeroLab compose stack
+  community.docker.docker_compose_v2:
+    project_src: "{{ zerolab_stack_dir }}"
+    state: present
+    remove_orphans: true
+  listen: Recreate compose stack

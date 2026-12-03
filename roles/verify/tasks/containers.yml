@@ -1,0 +1,30 @@
+---
+- name: Build expected running container list
+  ansible.builtin.set_fact:
+    zerolab_expected_containers: >-
+      {{
+        [
+          'zerolab-unbound',
+          'zerolab-pihole',
+          'zerolab-wg-easy',
+          'zerolab-npm',
+          ('zerolab-beszel' if monitoring_choice == 'beszel' else 'zerolab-uptime-kuma')
+        ]
+        + (['zerolab-beszel-agent'] if (monitoring_choice == 'beszel' and (vault_beszel_agent_key | default('', true) | length > 0)) else [])
+      }}
+
+- name: Inspect status and health of all expected containers
+  ansible.builtin.command:
+    cmd: "docker inspect --format='{{ '{{' }}.State.Status{{ '}}' }}:{{ '{{' }}.State.Health.Status{{ '}}' }}' {{ item }}"
+  register: zerolab_container_states
+  loop: "{{ zerolab_expected_containers }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert every ZeroLab container is running and healthy
+  ansible.builtin.assert:
+    that:
+      - item.stdout | trim == 'running:healthy'
+    fail_msg: "Container {{ item.item }} is not running:healthy (got '{{ item.stdout | trim }}')."
+  loop: "{{ zerolab_container_states.results }}"
+  when: not ansible_check_mode

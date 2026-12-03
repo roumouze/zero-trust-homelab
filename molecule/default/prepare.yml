@@ -1,0 +1,35 @@
+---
+- name: Prepare Molecule VM for ZeroLab convergence
+  hosts: all
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Update APT cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Ensure zerolab admin user exists for preflight lockout guard
+      ansible.builtin.user:
+        name: zerolab
+        groups: sudo
+        append: true
+        shell: /bin/bash
+        create_home: true
+
+    - name: Ensure zerolab .ssh directory exists
+      ansible.builtin.file:
+        path: /home/zerolab/.ssh
+        state: directory
+        owner: zerolab
+        group: zerolab
+        mode: "0700"
+
+    - name: Copy vagrant authorized_keys to zerolab user for test lockout guard
+      ansible.builtin.copy:
+        src: /home/vagrant/.ssh/authorized_keys
+        dest: /home/zerolab/.ssh/authorized_keys
+        remote_src: true
+        owner: zerolab
+        group: zerolab
+        mode: "0600"

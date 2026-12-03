@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  author: ZeroLab
+  description: Encrypted Restic backup timer for ZeroLab stack volumes and certificates.
+  license: MIT
+  min_ansible_core_version: "2.15"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Debian
+      versions:
+        - bookworm
+dependencies: []

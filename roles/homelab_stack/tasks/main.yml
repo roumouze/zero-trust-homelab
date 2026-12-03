@@ -1,0 +1,29 @@
+---
+- name: Resolve systemd-resolved port 53 conflict cleanly
+  ansible.builtin.include_tasks:
+    file: systemd_resolved.yml
+    apply:
+      tags: [stack, dns]
+  tags: [stack, dns]
+
+- name: Generate internal CA and wildcard TLS certificate when tls_mode is internal_ca
+  ansible.builtin.include_tasks:
+    file: certs.yml
+    apply:
+      tags: [stack, certs]
+  when: tls_mode == 'internal_ca'
+  tags: [stack, certs]
+
+- name: Deploy ZeroLab container stack (DNS, WireGuard, NPM)
+  ansible.builtin.include_tasks:
+    file: deploy.yml
+    apply:
+      tags: [stack, dns]
+  tags: [stack, dns]
+
+- name: Provision TLS certificate and Proxy Hosts in Nginx Proxy Manager
+  ansible.builtin.include_tasks:
+    file: npm_configure.yml
+    apply:
+      tags: [stack, npm]
+  tags: [stack, npm]

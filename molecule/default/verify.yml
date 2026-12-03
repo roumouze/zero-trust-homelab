@@ -1,0 +1,42 @@
+---
+- name: Verify ZeroLab zero-trust invariants on Molecule VM
+  hosts: all
+  become: true
+  vars_files:
+    - ../../group_vars/all.yml
+  tasks:
+    - name: Run ZeroLab verify role
+      ansible.builtin.include_role:
+        name: verify
+
+    - name: Verify sshd configuration syntax passes
+      ansible.builtin.command:
+        cmd: sshd -t
+      changed_when: false
+
+    - name: Verify UFW is active with default deny incoming
+      ansible.builtin.command:
+        cmd: ufw status verbose
+      register: zerolab_mol_ufw
+      changed_when: false
+
+    - name: Assert UFW active and default incoming deny
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in zerolab_mol_ufw.stdout"
+          - "'deny (incoming)' in zerolab_mol_ufw.stdout"
+
+    - name: Verify Fail2Ban sshd jail is running
+      ansible.builtin.command:
+        cmd: fail2ban-client status sshd
+      changed_when: false
+
+    - name: Verify Restic backup timer is active
+      ansible.builtin.systemd:
+        name: zerolab-backup.timer
+      register: zerolab_mol_timer
+
+    - name: Assert backup timer is active
+      ansible.builtin.assert:
+        that:
+          - zerolab_mol_timer.status.ActiveState == 'active'

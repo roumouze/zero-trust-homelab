@@ -1,0 +1,63 @@
+---
+# Molecule default scenario using a REAL VM driver (Vagrant).
+# Why Docker-in-Docker (DinD) is insufficient here:
+#   1. DinD containers share the host kernel and cannot safely test sysctl, auditd,
+#      or kernel WireGuard module loading (wg0) per instance.
+#   2. UFW + iptables DOCKER-USER chains require an isolated network namespace with
+#      full netfilter/conntrack support and systemd PID 1.
+#   3. Real sshd + Ubuntu 24.04 ssh.socket socket-activation behavior cannot be
+#      reproduced faithfully inside unprivileged Docker test containers.
+dependency:
+  name: galaxy
+  options:
+    requirements-file: requirements.yml
+
+driver:
+  name: vagrant
+  provider:
+    name: "${MOLECULE_VAGRANT_PROVIDER:-virtualbox}"
+
+platforms:
+  - name: zerolab-ubuntu2404
+    box: bento/ubuntu-24.04
+    memory: 2048
+    cpus: 2
+
+provisioner:
+  name: ansible
+  config_options:
+    defaults:
+      interpreter_python: auto_silent
+  inventory:
+    host_vars:
+      zerolab-ubuntu2404:
+        ansible_user: vagrant
+        # Keep Vagrant's forwarded SSH port (22) and allow vagrant user during Molecule runs
+        ssh_port: 22
+        ssh_allow_users:
+          - vagrant
+          - zerolab
+        zerolab_timezone: "UTC"
+        monitoring_choice: "beszel"
+        tls_mode: "internal_ca"
+        backup_enabled: true
+        # Ephemeral Molecule test secrets only (never used in production)
+        vault_wg_easy_password: "MoleculeTestWgPassword123!"       # gitleaks:allow
+        vault_pihole_password: "MoleculeTestPiholePassword123!"    # gitleaks:allow
+        vault_npm_admin_email: "admin@home.arpa"
+        vault_npm_admin_password: "MoleculeTestNpmPassword123!"    # gitleaks:allow
+        vault_restic_password: "MoleculeTestResticPassword123!"    # gitleaks:allow
+
+verifier:
+  name: ansible
+
+scenario:
+  test_sequence:
+    - dependency
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

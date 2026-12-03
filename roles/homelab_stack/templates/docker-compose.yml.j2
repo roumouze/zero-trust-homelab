@@ -1,0 +1,329 @@
+# Managed by Ansible (ZeroLab homelab_stack role) — do not edit manually.
+services:
+  unbound:
+    image: {{ zerolab_images.unbound }}
+    container_name: zerolab-unbound
+    hostname: unbound
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+    environment:
+      TZ: "{{ zerolab_timezone }}"
+      UNBOUND_UID: "1000"
+      UNBOUND_GID: "1000"
+      HEALTHCHECK_PORT: "5335"
+      EXTENDED_HEALTHCHECK: "true"
+    volumes:
+      - ./unbound/unbound.conf:/usr/local/unbound/unbound.conf:ro
+      - ./unbound/conf.d:/usr/local/unbound/conf.d:ro
+      - ./unbound/zones.d:/usr/local/unbound/zones.d:ro
+      - unbound_iana:/usr/local/unbound/iana.d
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /run:rw,noexec,nosuid,size=16m
+      - /usr/local/unbound/log.d:rw,noexec,nosuid,size=16m
+    healthcheck:
+      test: ["/usr/local/unbound/sbin/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      dns_net:
+        ipv4_address: {{ zerolab_unbound_ip }}
+
+  pihole:
+    image: {{ zerolab_images.pihole }}
+    container_name: zerolab-pihole
+    hostname: pihole
+    restart: unless-stopped
+    depends_on:
+      unbound:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+      - FOWNER
+    pids_limit: 256
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+    ports:
+      # Bound strictly to localhost; WireGuard clients query {{ zerolab_pihole_ip }}:53 over wg0
+      - "127.0.0.1:53:53/tcp"
+      - "127.0.0.1:53:53/udp"
+    environment:
+      TZ: "{{ zerolab_timezone }}"
+      FTLCONF_webserver_api_password: "${PIHOLE_PASSWORD}"
+      FTLCONF_webserver_port: "8080"
+      FTLCONF_dns_upstreams: "{{ zerolab_unbound_ip }}#5335"
+      FTLCONF_dns_listeningMode: "ALL"
+      FTLCONF_dns_dnssec: "false"
+      FTLCONF_dns_domain: "{{ internal_domain }}"
+      FTLCONF_dns_hosts: |
+{% for svc in zerolab_services %}
+        {{ zerolab_npm_ip }} {{ svc.subdomain }}.{{ internal_domain }}
+{% endfor %}
+    volumes:
+      - ./pihole/etc-pihole:/etc/pihole
+    healthcheck:
+      test: ["CMD", "dig", "+norecurse", "+retry=0", "@127.0.0.1", "pi.hole"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    networks:
+      dns_net:
+        ipv4_address: {{ zerolab_pihole_ip }}
+      proxy_net:
+        ipv4_address: {{ zerolab_pihole_proxy_ip }}
+
+  wg-easy:
+    image: {{ zerolab_images.wg_easy }}
+    container_name: zerolab-wg-easy
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      pihole:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    pids_limit: 256
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+    environment:
+      TZ: "{{ zerolab_timezone }}"
+      # Bind Web UI strictly to proxy_net bridge gateway (never 0.0.0.0)
+      HOST: "{{ zerolab_proxy_gateway_ip }}"
+      PORT: "{{ wg_easy_ui_port }}"
+      INSECURE: "true"
+{% if zerolab_wg_easy_needs_init | default(false) | bool %}
+      INIT_ENABLED: "true"
+      INIT_USERNAME: "{{ wg_easy_admin_user }}"
+      INIT_PASSWORD: "${WG_EASY_INIT_PASSWORD}"
+      INIT_HOST: "{{ zerolab_effective_endpoint }}"
+      INIT_PORT: "{{ vpn_port }}"
+      INIT_DNS: "{{ zerolab_pihole_ip }}"
+      INIT_IPV4_CIDR: "{{ vpn_subnet_v4 }}"
+      INIT_IPV6_CIDR: "{{ vpn_subnet_v6 }}"
+      INIT_ALLOWED_IPS: "{{ vpn_allowed_ips }}"
+{% endif %}
+    volumes:
+      - ./wg-easy:/etc/wireguard
+      - /lib/modules:/lib/modules:ro
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "wg show wg0 >/dev/null 2>&1 && node -e \"fetch('http://{{ zerolab_proxy_gateway_ip }}:{{ wg_easy_ui_port }}/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  npm:
+    image: {{ zerolab_images.npm }}
+    container_name: zerolab-npm
+    hostname: npm
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+      - FOWNER
+    pids_limit: 512
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 512M
+    ports:
+      # Admin API bound strictly to localhost for Ansible provisioning; VPN users access https://npm.{{ internal_domain }}
+      - "127.0.0.1:8181:81"
+    environment:
+      TZ: "{{ zerolab_timezone }}"
+      INITIAL_ADMIN_EMAIL: "${NPM_ADMIN_EMAIL}"
+      INITIAL_ADMIN_PASSWORD: "${NPM_ADMIN_PASSWORD}"
+      DISABLE_IPV6: "true"
+    volumes:
+      - ./npm/data:/data
+      - ./npm/letsencrypt:/etc/letsencrypt
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:81/api/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      proxy_net:
+        ipv4_address: {{ zerolab_npm_ip }}
+
+{% if monitoring_choice == 'beszel' %}
+  beszel:
+    image: {{ zerolab_images.beszel }}
+    container_name: zerolab-beszel
+    hostname: beszel
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+    environment:
+      TZ: "{{ zerolab_timezone }}"
+    volumes:
+      - ./monitoring/beszel_data:/beszel_data
+      - ./monitoring/beszel_socket:/beszel_socket
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    healthcheck:
+      test: ["CMD", "/beszel", "health", "--url", "http://localhost:8090"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    networks:
+      proxy_net:
+        ipv4_address: {{ zerolab_monitoring_ip }}
+      monitoring_net:
+
+{% if vault_beszel_agent_key | default('', true) | length > 0 %}
+  beszel-agent:
+    image: {{ zerolab_images.beszel_agent }}
+    container_name: zerolab-beszel-agent
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      beszel:
+        condition: service_healthy
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    environment:
+      TZ: "{{ zerolab_timezone }}"
+      LISTEN: "/beszel_socket/beszel.sock"
+      KEY: "${BESZEL_AGENT_KEY}"
+    volumes:
+      - ./monitoring/beszel_agent_data:/var/lib/beszel-agent
+      - ./monitoring/beszel_socket:/beszel_socket
+{% if beszel_enable_docker_socket | bool %}
+      # Opt-in only (documented in docs/security-decisions.md): exposes container stats via RO Docker socket
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+{% endif %}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    healthcheck:
+      test: ["CMD", "/agent", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+{% endif %}
+{% else %}
+  uptime-kuma:
+    image: {{ zerolab_images.uptime_kuma }}
+    container_name: zerolab-uptime-kuma
+    hostname: uptime-kuma
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+    environment:
+      TZ: "{{ zerolab_timezone }}"
+    volumes:
+      - ./monitoring/uptime_kuma:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3001"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
+    networks:
+      proxy_net:
+        ipv4_address: {{ zerolab_monitoring_ip }}
+      monitoring_net:
+{% endif %}
+
+volumes:
+  unbound_iana:
+
+networks:
+  dns_net:
+    name: zerolab_dns_net
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-zerolab-dns
+    ipam:
+      config:
+        - subnet: {{ docker_dns_subnet }}
+  proxy_net:
+    name: zerolab_proxy_net
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-zerolab-proxy
+    ipam:
+      config:
+        - subnet: {{ docker_proxy_subnet }}
+  monitoring_net:
+    name: zerolab_monitoring_net
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-zerolab-mon
+    ipam:
+      config:
+        - subnet: {{ docker_monitoring_subnet }}

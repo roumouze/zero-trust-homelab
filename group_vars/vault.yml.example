@@ -1,0 +1,24 @@
+---
+# Copy to group_vars/vault.yml and encrypt immediately:
+#   cp group_vars/vault.yml.example group_vars/vault.yml
+#   ansible-vault encrypt group_vars/vault.yml
+#
+# Generate strong random secrets with:
+#   openssl rand -base64 32
+
+vault_wg_easy_password: "CHANGE_ME_STRONG_PASSWORD_32CHARS"
+vault_pihole_password: "CHANGE_ME_STRONG_PASSWORD_32CHARS"
+vault_npm_admin_email: "admin@home.arpa"
+vault_npm_admin_password: "CHANGE_ME_STRONG_PASSWORD_32CHARS"
+
+# Required only when tls_mode == "letsencrypt_dns"
+vault_dns_api_token: ""
+
+# Required only when backup_enabled == true
+vault_restic_password: ""
+
+# Required only when alert_provider in ["telegram", "discord"]
+vault_alert_webhook_or_token: ""
+
+# Optional pre-shared SSH public key for beszel-agent when monitoring_choice == "beszel"
+vault_beszel_agent_key: ""

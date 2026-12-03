@@ -1,0 +1,110 @@
+---
+- name: Ensure /run/sshd privilege separation directory exists
+  ansible.builtin.file:
+    path: /run/sshd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Ensure /etc/ssh/sshd_config.d directory exists
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Ensure sshd_config includes drop-in directory first (first-match-wins)
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    line: "Include /etc/ssh/sshd_config.d/*.conf"
+    insertbefore: BOF
+    state: present
+  notify: Restart sshd
+
+- name: Check current UFW status before changing SSH port
+  ansible.builtin.command:
+    cmd: ufw status
+  register: zerolab_ufw_pre_ssh
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Pre-allow target ssh_port in UFW if UFW is already active (bootstrap lockout guard)
+  community.general.ufw:
+    rule: allow
+    port: "{{ ssh_port | string }}"
+    proto: tcp
+    comment: "ZeroLab SSH bootstrap"
+  when:
+    - ssh_mode == 'bootstrap'
+    - "'Status: active' in (zerolab_ufw_pre_ssh.stdout | default(''))"
+
+- name: Check whether systemd ssh.socket is active (Ubuntu 24.04 socket activation)
+  ansible.builtin.command:
+    cmd: systemctl is-enabled ssh.socket
+  register: zerolab_ssh_socket_enabled
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Ensure systemd ssh.socket drop-in directory exists when socket-activated
+  ansible.builtin.file:
+    path: /etc/systemd/system/ssh.socket.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: zerolab_ssh_socket_enabled.rc == 0
+
+- name: Configure ssh.socket ListenStream to match ssh_port and ssh_mode
+  ansible.builtin.template:
+    src: ssh-socket-override.conf.j2
+    dest: /etc/systemd/system/ssh.socket.d/99-zerolab.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: zerolab_ssh_socket_enabled.rc == 0
+  notify:
+    - Reload ssh socket
+    - Restart sshd
+
+- name: Deploy hardened SSH daemon drop-in configuration (00- prefix beats cloud-init)
+  ansible.builtin.template:
+    src: 00-zerolab-sshd.conf.j2
+    dest: /etc/ssh/sshd_config.d/00-zerolab.conf
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Restart sshd
+
+- name: Validate complete SSH daemon configuration before reloading
+  ansible.builtin.command:
+    cmd: sshd -t
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Flush SSH handlers so new ssh_port is active before verification
+  ansible.builtin.meta: flush_handlers
+
+- name: Verify SSH daemon is listening and accepting connections on target port
+  ansible.builtin.wait_for:
+    host: "{{ vpn_gateway_ip if ssh_mode == 'strict' else '127.0.0.1' }}"
+    port: "{{ ssh_port | int }}"
+    state: started
+    timeout: 15
+  when: not ansible_check_mode
+
+- name: Verify external reachability on new ssh_port from control node before closing old port
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host | default(inventory_hostname) }}"
+    port: "{{ ssh_port | int }}"
+    state: started
+    timeout: 15
+  delegate_to: localhost
+  become: false
+  when:
+    - not ansible_check_mode
+    - ssh_mode == 'bootstrap'
+    - ansible_connection | default('ssh') != 'local'

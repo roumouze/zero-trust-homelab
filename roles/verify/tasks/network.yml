@@ -1,0 +1,102 @@
+---
+- name: Resolve effective public interface for verification
+  ansible.builtin.set_fact:
+    zerolab_verify_iface: >-
+      {{ zerolab_public_interface
+         if (zerolab_public_interface | default('', true) | length > 0)
+         else (ansible_default_ipv4.interface | default('')) }}
+
+- name: Verify WireGuard interface wg0 is UP
+  ansible.builtin.command:
+    cmd: ip -o link show dev wg0 up
+  register: zerolab_verify_wg0
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert wg0 is active
+  ansible.builtin.assert:
+    that:
+      - zerolab_verify_wg0.rc == 0
+      - (zerolab_verify_wg0.stdout | trim | length) > 0
+    fail_msg: "WireGuard interface wg0 is not UP."
+  when: not ansible_check_mode
+
+- name: Inspect DOCKER-USER iptables chain
+  ansible.builtin.command:
+    cmd: iptables -S DOCKER-USER
+  register: zerolab_verify_docker_user
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert DOCKER-USER drops unsolicited WAN traffic
+  ansible.builtin.assert:
+    that:
+      - "'-A DOCKER-USER -i ' + zerolab_verify_iface + ' -j DROP' in zerolab_verify_docker_user.stdout"
+      - "'-A DOCKER-USER -i wg0 -j RETURN' in zerolab_verify_docker_user.stdout"
+    fail_msg: "DOCKER-USER isolation rules missing: {{ zerolab_verify_docker_user.stdout }}"
+  when: not ansible_check_mode
+
+- name: Inspect listening TCP and UDP sockets on host
+  ansible.builtin.command:
+    cmd: ss -tulnH
+  register: zerolab_verify_sockets
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert WireGuard UDP port is listening
+  ansible.builtin.assert:
+    that:
+      - zerolab_verify_sockets.stdout is search('udp.*:' + (vpn_port | string) + '\\b')
+    fail_msg: "Expected WireGuard UDP port {{ vpn_port }} to listen."
+  when: not ansible_check_mode
+
+- name: Assert internal service ports are NOT bound to 0.0.0.0 or [::]
+  ansible.builtin.assert:
+    that:
+      - zerolab_verify_sockets.stdout is not search('(0\\.0\\.0\\.0|\\*|\\[::\\]):' + (item | string) + '\\b')
+    fail_msg: >-
+      SECURITY FAILURE: Internal port {{ item }} is listening on a wildcard address!
+      Sockets: {{ zerolab_verify_sockets.stdout }}
+  loop:
+    - 53
+    - 80
+    - 81
+    - 443
+    - 3001
+    - 8080
+    - 8090
+    - 8181
+    - 45876
+    - 51821
+  when: not ansible_check_mode
+
+- name: Assert SSH listens strictly on wg0 IP when ssh_mode is strict
+  ansible.builtin.assert:
+    that:
+      - zerolab_verify_sockets.stdout is search(vpn_gateway_ip + ':' + (ssh_port | string) + '\\b')
+      - zerolab_verify_sockets.stdout is not search('0\\.0\\.0\\.0:' + (ssh_port | string) + '\\b')
+    fail_msg: "ssh_mode=strict requires sshd to listen only on {{ vpn_gateway_ip }}:{{ ssh_port }}."
+  when:
+    - not ansible_check_mode
+    - ssh_mode == 'strict'
+
+- name: Verify from control node that admin and proxy ports are unreachable without VPN
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host | default(inventory_hostname) }}"
+    port: "{{ item }}"
+    state: stopped
+    timeout: 2
+  delegate_to: localhost
+  become: false
+  loop:
+    - 53
+    - 80
+    - 81
+    - 443
+    - 3001
+    - 8090
+    - 8181
+    - 51821
+  when:
+    - not ansible_check_mode
+    - ansible_connection | default('ssh') != 'local'

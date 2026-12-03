@@ -1,0 +1,20 @@
+# Managed by Ansible (ZeroLab hardening role) — CIS baseline audit rules.
+-D
+-b 8192
+-f 1
+
+# Identity & privilege escalation configs
+-w /etc/passwd -p wa -k zerolab_identity
+-w /etc/group -p wa -k zerolab_identity
+-w /etc/shadow -p wa -k zerolab_identity
+-w /etc/sudoers -p wa -k zerolab_sudoers
+-w /etc/sudoers.d/ -p wa -k zerolab_sudoers
+
+# SSH, firewall, and Docker daemon security configs
+-w /etc/ssh/sshd_config -p wa -k zerolab_sshd
+-w /etc/ssh/sshd_config.d/ -p wa -k zerolab_sshd
+-w /etc/ufw/ -p wa -k zerolab_firewall
+-w /etc/docker/ -p wa -k zerolab_docker
+
+# Privileged command execution
+-a always,exit -F arch=b64 -S execve -C uid!=euid -F euid=0 -k zerolab_priv_esc

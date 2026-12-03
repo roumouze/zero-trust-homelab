@@ -1,0 +1,109 @@
+---
+- name: ZeroLab — Provision and Harden Zero-Trust Homelab Stack
+  hosts: homelab
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Assert core configuration variables are valid
+      ansible.builtin.assert:
+        that:
+          - zerolab_admin_user is defined and (zerolab_admin_user | length > 0)
+          - zerolab_timezone is defined and (zerolab_timezone | length > 0)
+          - ssh_mode in ['bootstrap', 'strict']
+          - ssh_port | int >= 1 and ssh_port | int <= 65535
+          - ssh_allow_users | length > 0
+          - vpn_port | int >= 1 and vpn_port | int <= 65535
+          - internal_domain is defined and (internal_domain | length > 0)
+          - tls_mode in ['internal_ca', 'letsencrypt_dns']
+          - monitoring_choice in ['beszel', 'uptime_kuma']
+          - alert_provider in ['none', 'telegram', 'discord']
+        fail_msg: >-
+          One or more required configuration variables in group_vars/all.yml are invalid or missing.
+      tags: [always]
+
+    - name: Assert all container image tags are pinned (never :latest)
+      ansible.builtin.assert:
+        that:
+          - "':latest' not in item.value"
+          - "':' in item.value"
+        fail_msg: "Container image {{ item.key }}={{ item.value }} must use an explicit pinned version tag, never :latest."
+      loop: "{{ zerolab_images | dict2items }}"
+      tags: [always]
+
+    - name: Assert Pi-hole vault password is provided
+      ansible.builtin.assert:
+        that:
+          - vault_pihole_password is defined and (vault_pihole_password | length >= 12) and ('CHANGE_ME' not in vault_pihole_password)
+        fail_msg: >-
+          vault_pihole_password is missing or still set to CHANGE_ME default.
+          Copy group_vars/vault.yml.example to group_vars/vault.yml, set strong passwords, and encrypt with ansible-vault.
+      no_log: true
+      tags: [stack, dns]
+
+    - name: Assert remaining Ansible Vault secrets are provided for full stack deployment
+      ansible.builtin.assert:
+        that:
+          - vault_wg_easy_password is defined and (vault_wg_easy_password | length >= 12) and ('CHANGE_ME' not in vault_wg_easy_password)
+          - vault_npm_admin_email is defined and ('@' in vault_npm_admin_email)
+          - vault_npm_admin_password is defined and (vault_npm_admin_password | length >= 12) and ('CHANGE_ME' not in vault_npm_admin_password)
+        fail_msg: >-
+          Vault secrets are missing or still set to CHANGE_ME defaults.
+          Copy group_vars/vault.yml.example to group_vars/vault.yml, set strong passwords, and encrypt with ansible-vault.
+      no_log: true
+      tags: [stack]
+
+    - name: Assert DNS API token is set when tls_mode is letsencrypt_dns
+      ansible.builtin.assert:
+        that:
+          - vault_dns_api_token is defined and (vault_dns_api_token | length > 0)
+        fail_msg: "vault_dns_api_token must be defined in vault.yml when tls_mode=letsencrypt_dns."
+      no_log: true
+      when: tls_mode == 'letsencrypt_dns'
+      tags: [stack]
+
+    - name: Assert Restic password is set when backup_enabled is true
+      ansible.builtin.assert:
+        that:
+          - vault_restic_password is defined and (vault_restic_password | length >= 12)
+        fail_msg: "vault_restic_password must be defined (>=12 chars) in vault.yml when backup_enabled=true."
+      no_log: true
+      when: backup_enabled | bool
+      tags: [backup]
+
+  tasks:
+    - name: Execute host hardening role
+      ansible.builtin.include_role:
+        name: hardening
+        apply:
+          tags: [hardening]
+      tags: [hardening]
+
+    - name: Execute Docker Engine and DOCKER-USER firewall role
+      ansible.builtin.include_role:
+        name: docker
+        apply:
+          tags: [docker]
+      tags: [docker]
+
+    - name: Execute homelab stack role (DNS, VPN, proxy, monitoring)
+      ansible.builtin.include_role:
+        name: homelab_stack
+        apply:
+          tags: [stack]
+      tags: [stack]
+
+    - name: Execute encrypted backup role
+      ansible.builtin.include_role:
+        name: backup
+        apply:
+          tags: [backup]
+      when: backup_enabled | bool
+      tags: [backup]
+
+    - name: Execute post-deploy verification role
+      ansible.builtin.include_role:
+        name: verify
+        apply:
+          tags: [verify]
+      tags: [verify]

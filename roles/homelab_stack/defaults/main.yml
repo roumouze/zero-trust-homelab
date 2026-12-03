@@ -1,0 +1,69 @@
+---
+zerolab_timezone: "UTC"
+zerolab_stack_dir: "/opt/zerolab"
+zerolab_public_endpoint: ""
+internal_domain: "home.arpa"
+unbound_enable_dot_fallback: false
+unbound_dot_upstreams:
+  - "9.9.9.9@853#dns.quad9.net"
+  - "1.1.1.1@853#cloudflare-dns.com"
+
+vpn_port: 51820
+vpn_subnet_v4: "10.8.0.0/24"
+vpn_subnet_v6: "fd08:4242:4242::/64"
+vpn_gateway_ip: "10.8.0.1"
+vpn_allowed_ips: "0.0.0.0/0, ::/0"
+wg_easy_admin_user: "admin"
+wg_easy_ui_port: 51821
+
+docker_dns_subnet: "172.28.10.0/24"
+docker_proxy_subnet: "172.28.20.0/24"
+docker_monitoring_subnet: "172.28.30.0/24"
+
+zerolab_pihole_ip: "172.28.10.10"
+zerolab_unbound_ip: "172.28.10.20"
+zerolab_pihole_proxy_ip: "172.28.20.11"
+zerolab_npm_ip: "172.28.20.10"
+zerolab_proxy_gateway_ip: "172.28.20.1"
+zerolab_monitoring_ip: "172.28.20.20"
+
+tls_mode: "internal_ca"
+letsencrypt_dns_provider: "cloudflare"
+monitoring_choice: "beszel"
+beszel_enable_docker_socket: false
+
+zerolab_services:
+  - name: "npm"
+    subdomain: "npm"
+    upstream_host: "127.0.0.1"
+    upstream_port: 81
+    scheme: "http"
+    websocket: true
+  - name: "pihole"
+    subdomain: "pihole"
+    upstream_host: "{{ zerolab_pihole_proxy_ip }}"
+    upstream_port: 8080
+    scheme: "http"
+    websocket: false
+  - name: "wg-easy"
+    subdomain: "wg"
+    upstream_host: "{{ zerolab_proxy_gateway_ip }}"
+    upstream_port: "{{ wg_easy_ui_port }}"
+    scheme: "http"
+    websocket: true
+  - name: "monitoring"
+    subdomain: "status"
+    upstream_host: "{{ zerolab_monitoring_ip }}"
+    upstream_port: "{{ 8090 if monitoring_choice == 'beszel' else 3001 }}"
+    scheme: "http"
+    websocket: true
+
+zerolab_images:
+  wg_easy: "ghcr.io/wg-easy/wg-easy:15.5.0"
+  pihole: "pihole/pihole:2026.11.0"
+  unbound: "madnuttah/unbound:1.26.1-0"
+  npm: "jc21/nginx-proxy-manager:2.17.1"
+  beszel: "henrygd/beszel:0.21.2"
+  beszel_agent: "henrygd/beszel-agent:0.21.2"
+  uptime_kuma: "louislam/uptime-kuma:2.5.13"
+  restic: "restic/restic:0.19.1"

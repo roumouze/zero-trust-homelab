@@ -1,0 +1,123 @@
+---
+- name: Assert target OS is supported (Ubuntu 22.04/24.04 or Debian 12)
+  ansible.builtin.assert:
+    that:
+      - (ansible_distribution == 'Ubuntu' and ansible_distribution_major_version in ['22', '24']) or
+        (ansible_distribution == 'Debian' and ansible_distribution_major_version == '12')
+    fail_msg: >-
+      Unsupported OS: {{ ansible_distribution }} {{ ansible_distribution_version }}.
+      ZeroLab requires Ubuntu 22.04/24.04 or Debian 12.
+
+- name: Determine effective public network interface
+  ansible.builtin.set_fact:
+    zerolab_effective_public_interface: >-
+      {{ zerolab_public_interface
+         if (zerolab_public_interface | default('', true) | length > 0)
+         else (ansible_default_ipv4.interface | default('')) }}
+
+- name: Assert public network interface was detected
+  ansible.builtin.assert:
+    that:
+      - zerolab_effective_public_interface | length > 0
+    fail_msg: >-
+      Could not detect public network interface. Set zerolab_public_interface explicitly in group_vars/all.yml.
+
+- name: Ensure non-root admin user exists with sudo group membership
+  ansible.builtin.user:
+    name: "{{ zerolab_admin_user }}"
+    groups: sudo
+    append: true
+    shell: /bin/bash
+    create_home: true
+    state: present
+
+- name: Grant passwordless sudo for admin user when managing automated ZeroLab runs
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/90-zerolab-{{ zerolab_admin_user }}"
+    content: "{{ zerolab_admin_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
+
+- name: Install provided SSH public key for admin user
+  ansible.posix.authorized_key:
+    user: "{{ zerolab_admin_user }}"
+    key: "{{ zerolab_admin_ssh_public_key }}"
+    state: present
+  when: zerolab_admin_ssh_public_key | default('', true) | length > 0
+
+- name: Check if admin user already has authorized_keys
+  ansible.builtin.stat:
+    path: "/home/{{ zerolab_admin_user }}/.ssh/authorized_keys"
+  register: zerolab_admin_auth_keys
+  check_mode: false
+
+- name: Check if bootstrap ansible_user has authorized_keys to inherit
+  ansible.builtin.stat:
+    path: >-
+      {{ '/root/.ssh/authorized_keys'
+         if (ansible_user | default('root')) == 'root'
+         else '/home/' + (ansible_user | default('ubuntu')) + '/.ssh/authorized_keys' }}
+  register: zerolab_bootstrap_auth_keys
+  check_mode: false
+  when:
+    - not zerolab_admin_auth_keys.stat.exists
+    - (ansible_user | default('root')) != zerolab_admin_user
+
+- name: Ensure admin .ssh directory exists
+  ansible.builtin.file:
+    path: "/home/{{ zerolab_admin_user }}/.ssh"
+    state: directory
+    owner: "{{ zerolab_admin_user }}"
+    group: "{{ zerolab_admin_user }}"
+    mode: "0700"
+  when: not zerolab_admin_auth_keys.stat.exists
+
+- name: Copy bootstrap authorized_keys to admin user when no explicit key was supplied
+  ansible.builtin.copy:
+    src: "{{ zerolab_bootstrap_auth_keys.stat.path }}"
+    dest: "/home/{{ zerolab_admin_user }}/.ssh/authorized_keys"
+    remote_src: true
+    owner: "{{ zerolab_admin_user }}"
+    group: "{{ zerolab_admin_user }}"
+    mode: "0600"
+  when:
+    - not zerolab_admin_auth_keys.stat.exists
+    - zerolab_bootstrap_auth_keys.stat is defined
+    - zerolab_bootstrap_auth_keys.stat.exists
+
+- name: Re-stat admin authorized_keys before disabling SSH password authentication
+  ansible.builtin.stat:
+    path: "/home/{{ zerolab_admin_user }}/.ssh/authorized_keys"
+  register: zerolab_admin_auth_keys_final
+  check_mode: false
+
+- name: Assert admin user has a non-empty authorized_keys file (lockout guard)
+  ansible.builtin.assert:
+    that:
+      - zerolab_admin_auth_keys_final.stat.exists
+      - zerolab_admin_auth_keys_final.stat.size | int > 0
+    fail_msg: >-
+      LOCKOUT GUARD TRIGGERED: /home/{{ zerolab_admin_user }}/.ssh/authorized_keys is missing or empty.
+      Provide zerolab_admin_ssh_public_key or ensure the bootstrap user has an authorized key before hardening SSH.
+  when: not ansible_check_mode
+
+- name: Check whether WireGuard interface wg0 is UP before enabling ssh_mode=strict
+  ansible.builtin.command:
+    cmd: ip -o link show dev wg0 up
+  register: zerolab_wg0_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: ssh_mode == 'strict'
+
+- name: Abort strict SSH lockdown if wg0 is not active
+  ansible.builtin.assert:
+    that:
+      - zerolab_wg0_state.rc == 0
+      - (zerolab_wg0_state.stdout | trim | length) > 0
+    fail_msg: >-
+      LOCKOUT GUARD TRIGGERED: ssh_mode=strict requires WireGuard interface wg0 to be UP first.
+      Run initial deployment with ssh_mode=bootstrap, verify your VPN connection, then re-run with -e ssh_mode=strict.
+  when: ssh_mode == 'strict'

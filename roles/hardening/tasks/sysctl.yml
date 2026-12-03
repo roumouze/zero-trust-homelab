@@ -1,0 +1,9 @@
+---
+- name: Deploy hardened kernel sysctl configuration
+  ansible.builtin.template:
+    src: 99-zerolab-sysctl.conf.j2
+    dest: /etc/sysctl.d/99-zerolab-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload sysctl

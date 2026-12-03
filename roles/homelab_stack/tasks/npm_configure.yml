@@ -1,0 +1,150 @@
+---
+- name: Authenticate against Nginx Proxy Manager local API (127.0.0.1:8181)
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:8181/api/tokens"
+    method: POST
+    body_format: json
+    body:
+      identity: "{{ vault_npm_admin_email }}"
+      secret: "{{ vault_npm_admin_password }}"
+    status_code: [200]
+  register: zerolab_npm_auth
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Fetch existing certificates from Nginx Proxy Manager
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:8181/api/nginx/certificates"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ zerolab_npm_auth.json.token }}"
+    status_code: [200]
+  register: zerolab_npm_certs
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Set desired TLS certificate display name
+  ansible.builtin.set_fact:
+    zerolab_npm_cert_name: >-
+      {{ 'ZeroLab Internal CA (*.' + internal_domain + ')'
+         if tls_mode == 'internal_ca'
+         else 'ZeroLab LetsEncrypt (*.' + internal_domain + ')' }}
+  when: not ansible_check_mode
+
+- name: Check whether ZeroLab certificate already exists in NPM
+  ansible.builtin.set_fact:
+    zerolab_existing_cert_ids: >-
+      {{ zerolab_npm_certs.json
+         | selectattr('nice_name', 'equalto', zerolab_npm_cert_name)
+         | map(attribute='id')
+         | list }}
+  when: not ansible_check_mode
+
+- name: Upload internal CA wildcard certificate to NPM (tls_mode=internal_ca)
+  ansible.builtin.command:
+    cmd: >-
+      curl -fsS -X POST http://127.0.0.1:8181/api/nginx/certificates
+      -H "Authorization: Bearer {{ zerolab_npm_auth.json.token }}"
+      -F "nice_name={{ zerolab_npm_cert_name }}"
+      -F "provider=other"
+      -F "certificate=@{{ zerolab_stack_dir }}/certs/zerolab-wildcard.crt"
+      -F "certificate_key=@{{ zerolab_stack_dir }}/certs/zerolab-wildcard.key"
+      -F "intermediate_certificate=@{{ zerolab_stack_dir }}/certs/zerolab-ca.crt"
+  register: zerolab_npm_cert_upload
+  changed_when: true
+  no_log: true
+  when:
+    - not ansible_check_mode
+    - tls_mode == 'internal_ca'
+    - (zerolab_existing_cert_ids | length) == 0
+
+- name: Request Let's Encrypt DNS-01 certificate via NPM (tls_mode=letsencrypt_dns)
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:8181/api/nginx/certificates"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ zerolab_npm_auth.json.token }}"
+    body_format: json
+    body:
+      provider: "letsencrypt"
+      nice_name: "{{ zerolab_npm_cert_name }}"
+      domain_names:
+        - "{{ internal_domain }}"
+        - "*.{{ internal_domain }}"
+      meta:
+        letsencrypt_email: "{{ vault_npm_admin_email }}"
+        dns_challenge: true
+        dns_provider: "{{ letsencrypt_dns_provider }}"
+        dns_provider_credentials: "dns_{{ letsencrypt_dns_provider }}_api_token = {{ vault_dns_api_token }}"
+        letsencrypt_agree: true
+    status_code: [200, 201]
+  register: zerolab_npm_le_cert
+  no_log: true
+  when:
+    - not ansible_check_mode
+    - tls_mode == 'letsencrypt_dns'
+    - (zerolab_existing_cert_ids | length) == 0
+
+- name: Resolve active ZeroLab certificate ID in NPM
+  ansible.builtin.set_fact:
+    zerolab_active_cert_id: >-
+      {{ (zerolab_existing_cert_ids[0] | int)
+         if (zerolab_existing_cert_ids | length) > 0
+         else ((zerolab_npm_cert_upload.stdout | from_json).id | int
+               if tls_mode == 'internal_ca'
+               else (zerolab_npm_le_cert.json.id | int)) }}
+  when: not ansible_check_mode
+
+- name: Fetch existing Proxy Hosts from Nginx Proxy Manager
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:8181/api/nginx/proxy-hosts"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ zerolab_npm_auth.json.token }}"
+    status_code: [200]
+  register: zerolab_npm_hosts
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Extract already-configured proxy host FQDNs
+  ansible.builtin.set_fact:
+    zerolab_existing_fqdns: "{{ zerolab_npm_hosts.json | map(attribute='domain_names') | flatten | list }}"
+  when: not ansible_check_mode
+
+- name: Create missing HTTPS Proxy Hosts in Nginx Proxy Manager for each service
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:8181/api/nginx/proxy-hosts"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ zerolab_npm_auth.json.token }}"
+    body_format: json
+    body: >-
+      {{
+        {
+          "domain_names": [item.subdomain + "." + internal_domain],
+          "forward_scheme": item.scheme,
+          "forward_host": item.upstream_host,
+          "forward_port": (item.upstream_port | int),
+          "access_list_id": 0,
+          "certificate_id": (zerolab_active_cert_id | int),
+          "ssl_forced": true,
+          "http2_support": true,
+          "hsts_enabled": true,
+          "hsts_subdomains": false,
+          "caching_enabled": false,
+          "block_exploits": true,
+          "allow_websocket_upgrade": (item.websocket | bool),
+          "advanced_config": "",
+          "meta": {
+            "letsencrypt_agree": false,
+            "dns_challenge": false
+          },
+          "locations": []
+        }
+      }}
+    status_code: [200, 201]
+  loop: "{{ zerolab_services }}"
+  when:
+    - not ansible_check_mode
+    - "(item.subdomain + '.' + internal_domain) not in zerolab_existing_fqdns"
+  no_log: true

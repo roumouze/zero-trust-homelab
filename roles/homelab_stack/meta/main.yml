@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  author: ZeroLab
+  description: Deploys ZeroLab containerized DNS (Unbound + Pi-hole v6), WireGuard, Nginx Proxy Manager, and monitoring.
+  license: MIT
+  min_ansible_core_version: "2.15"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Debian
+      versions:
+        - bookworm
+dependencies: []

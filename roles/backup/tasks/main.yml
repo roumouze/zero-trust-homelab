@@ -1,0 +1,53 @@
+---
+- name: Ensure /etc/zerolab configuration directory exists
+  ansible.builtin.file:
+    path: /etc/zerolab
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Ensure local backup directory exists when backup_target is a local path
+  ansible.builtin.file:
+    path: "{{ backup_target }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: "':' not in backup_target"
+
+- name: Deploy Restic encrypted backup environment file
+  ansible.builtin.template:
+    src: restic.env.j2
+    dest: /etc/zerolab/restic.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Deploy Restic backup runner script
+  ansible.builtin.template:
+    src: zerolab-backup.sh.j2
+    dest: /usr/local/sbin/zerolab-backup.sh
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Deploy ZeroLab backup systemd service and timer
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "/etc/systemd/system/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { src: "zerolab-backup.service.j2", dest: "zerolab-backup.service" }
+    - { src: "zerolab-backup.timer.j2", dest: "zerolab-backup.timer" }
+  notify: Reload backup timer
+
+- name: Ensure zerolab-backup.timer is enabled and running
+  ansible.builtin.systemd:
+    name: zerolab-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true
