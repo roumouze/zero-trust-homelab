@@ -47,7 +47,7 @@ See [docs/architecture.md](docs/architecture.md) for network segmentation detail
 - Target VM/VPS running **Ubuntu 22.04**, **Ubuntu 24.04**, or **Debian 12** with an SSH key configured for your initial user.
 
 ```bash
-git clone https://github.com/<your-user>/zero-trust-homelab.git
+git clone https://github.com/roumouze/zero-trust-homelab.git
 cd zero-trust-homelab
 ansible-galaxy collection install -r requirements.yml
 ```
